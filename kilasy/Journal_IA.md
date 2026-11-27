@@ -38,7 +38,7 @@ Pourquoi : sans cet alignement, une même soumission pouvait afficher 13,9 en
 correction et 13,8 dans le CSV. C'était exactement le défaut de la version naïve.
 
 Vérification (soumission 8/10, 1 jour de retard) : correction 14,4 =
-relevé 14,4 = CSV 14,4 = email 14.4/20.
+relevé 14,4 = CSV 14,4 = email 14,4/20.
 
 ### Échange 3 — cas limites
 Demande : « Vérifie le jour même, le plafond et la note négative. »
