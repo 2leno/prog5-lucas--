@@ -38,7 +38,7 @@ Pourquoi : sans cet alignement, une même soumission pouvait afficher 13,9 en
 correction et 13,8 dans le CSV. C'était exactement le défaut de la version naïve.
 
 Vérification (soumission 8/10, 1 jour de retard) : correction 14,4 =
-relevé 14,4 = CSV 14,4 = email 14,4/20.
+relevé 14,4 = CSV 14,4 = email 14.4/20.
 
 ### Échange 3 — cas limites
 Demande : « Vérifie le jour même, le plafond et la note négative. »
@@ -63,14 +63,77 @@ port temporaire 5433, sans modifier la configuration du projet.
 Décision : gardé comme diagnostic.
 Pourquoi : le problème vient de l'environnement, pas du code C1.
 
+## Changement C2 : notification par SMS
+
+Demande du client : prévenir l'étudiant par SMS en plus de l'email quand sa note est
+publiée. Le fournisseur n'est pas choisi : le SMS est simulé dans les logs.
+
+### Échange 1 — version naïve
+Demande : « Ajoute un SMS à côté de l'email, sans réorganiser le code. »
+
+Proposition : 4 lignes dans `SubmissionController.grade(...)`, juste après l'email,
+un `System.out.println("[SMS] ...")` qui réutilise la note déjà calculée.
+
+Décision : refusé.
+Pourquoi : cette version viole deux critères du client. Le fournisseur est codé en dur
+dans la notation, donc changer de fournisseur obligerait à modifier `grade()`. Et une
+exception du SMS remonterait en HTTP 500 alors que la note est déjà enregistrée.
+
+### Échange 2 — port et adaptateurs
+Demande : « Fais en sorte que changer de fournisseur ne touche pas à la notation. »
+
+Proposition : un port `GradeNotifier` (application) avec un événement `GradePublished`
+(nom, email, téléphone, titre, note, feedback). Deux adaptateurs (infrastructure) :
+`EmailGradeNotifier` (email inchangé, critique) et `SmsLogGradeNotifier` (SMS simulé
+dans les logs, non critique). `SubmissionController.grade(...)` dépend de
+`GradeNotifications`, jamais d'un fournisseur.
+
+Décision : gardé.
+Pourquoi : la notation ne connaît que le port. Demain, WhatsApp = un adaptateur
+`WhatsAppGradeNotifier` de plus, zéro modification dans `grade()`.
+
+### Échange 3 — panne du SMS
+Demande : « Si l'envoi du SMS échoue, que devient la note ? »
+
+Proposition : la note est enregistrée avant `publish()`. `GradeNotifications` entoure
+chaque notifier d'un `try/catch` : si le notifier est critique (email), l'exception
+remonte comme avant ; sinon (SMS), elle est loggée en `warn` et les autres notifiers
+continuent. Un test (`GradeNotificationsTest`) simule un notifier en panne.
+
+Décision : gardé.
+Pourquoi : critère 2 respecté : le SMS ne peut ni annuler ni masquer une note déjà publiée.
+
+Vérification : `mvn test` → 2 tests verts (panne SMS non bloquante ; panne email propagée).
+Test réel (note 8/20) : l'email part, puis le log affiche
+`[SMS] +261 34 00 000 01 : Votre note pour « Tri à bulles » est disponible : 8,0/20.`
+Panne réelle (exception dans `SmsLogGradeNotifier`) : la requête répond 200, la note 9,0
+reste en base, et le log affiche
+`WARN ... Notification SmsLogGradeNotifier failed ...: SMS provider outage`.
+
 ## Bilan
 
-Fichiers modifiés (4, aucun créé, aucune classe déplacée) :
+C1 — fichiers modifiés (4, aucun créé, aucune classe déplacée) :
 - `src/main/java/hei/school/Exercise.java` : ajout de `gradeOn20(...)`.
 - `src/main/java/hei/school/SubmissionController.java` : règle dans le détail et la notation.
 - `src/main/java/hei/school/GradeReport.java` : règle dans le relevé.
 - `src/main/java/hei/school/CsvExport.java` : règle dans l'export CSV.
 
-Résultat : une seule formule, un seul arrondi, valeurs identiques partout.
-Limite assumée : aucun test automatique n'a été ajouté (le module ne le demande pas) ;
-la règle reste vérifiée manuellement sur les données de démonstration.
+C2 — fichiers créés (5) :
+- `src/main/java/hei/school/application/GradePublished.java` : événement « note publiée ».
+- `src/main/java/hei/school/application/GradeNotifier.java` : port de notification.
+- `src/main/java/hei/school/application/GradeNotifications.java` : envoi à tous les notifiers, panne non critique ignorée.
+- `src/main/java/hei/school/infrastructure/EmailGradeNotifier.java` : email inchangé, critique.
+- `src/main/java/hei/school/infrastructure/SmsLogGradeNotifier.java` : SMS simulé dans les logs, non critique.
+
+C2 — fichiers modifiés (2) :
+- `src/main/java/hei/school/SubmissionController.java` : la notation délègue à `GradeNotifications`.
+- `pom.xml` : dépendance de test `spring-boot-starter-test`.
+
+C2 — test ajouté (1) :
+- `src/test/java/hei/school/application/GradeNotificationsTest.java` : panne SMS non bloquante, panne email propagée.
+
+Résultat : une seule formule, un seul arrondi, valeurs identiques partout ; le SMS
+affiche la même note que l'email et le relevé ; une panne SMS ne remet pas en cause
+la publication de la note.
+Limite assumée : l'email reste critique (comportement inchangé) ; le SMS est simulé
+dans les logs tant que le fournisseur n'est pas choisi.
