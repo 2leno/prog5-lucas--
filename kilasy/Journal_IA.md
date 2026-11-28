@@ -110,6 +110,71 @@ Panne réelle (exception dans `SmsLogGradeNotifier`) : la requête répond 200, 
 reste en base, et le log affiche
 `WARN ... Notification SmsLogGradeNotifier failed ...: SMS provider outage`.
 
+## Changement C3 : exercices minutés
+
+Demande du client : en plus (ou à la place) de l'échéance, un exercice peut avoir
+une durée en minutes. L'étudiant démarre le chrono, et une soumission après la
+durée est refusée (HTTP 422). Les exercices sans durée ne changent pas, la
+pénalité de retard de C1 reste valable par rapport à l'échéance, et le relevé
+indique le temps utilisé.
+
+### Échange 1 — où mettre les règles de temps
+Demande : « Une durée, un départ, une fin : sans réorganiser le code. »
+
+Proposition : une classe de domaine `SubmissionWindow` (record : échéance
+nullable, durée nullable) qui porte `daysLate`, `isLate`, `isTimeOver` et
+`endsAt`. `Exercise.gradeOn20(...)` prend désormais cette fenêtre au lieu de
+l'échéance seule, et `Exercise.windowOf(row)` la construit depuis une ligne SQL.
+
+Décision : gardé.
+Pourquoi : la pénalité C1 lit `daysLate` dans le même objet, donc une seule règle
+de temps et aucun calcul dupliqué ; pas de nouveau repository, pas de classe
+déplacée.
+
+### Échange 2 — mémoriser le départ
+Demande : « Le chrono doit-il repartir à zéro si l'étudiant relance ? »
+
+Proposition : table `exercise_start (exercise_id, student_id, started_at)` avec
+clé primaire composite. `POST /exercises/{id}/start` insère au premier appel
+(201) et renvoie le départ existant aux suivants (200), donc relancer ne remet
+pas le chrono à zéro.
+
+Décision : gardé.
+Pourquoi : un étudiant ne peut pas s'offrir une durée neuve en rappelant l'endpoint.
+
+### Échange 3 — refus après la durée
+Demande : « Que se passe-t-il si la soumission arrive trop tard ? »
+
+Proposition : dans `SubmissionController.submit`, si l'exercice est minuté :
+sans départ → 422 avec un message qui indique l'endpoint à appeler ; après
+`startedAt + durée` → 422 avec la durée et l'heure de départ. Aucune ligne n'est
+insérée dans `submission`.
+
+Décision : gardé.
+Pourquoi : critère explicite du client, et la soumission refusée ne laisse pas de trace.
+
+### Échange 4 — compatibilité avec C1 et C2
+Demande : « Les exercices sans durée et la pénalité existante ne doivent pas changer. »
+
+Proposition : `duration_minutes` et `deadline` sont nullables ; sans durée,
+`isTimed()` est faux et `submit` ne fait aucun contrôle 422. La note reste
+calculée par `Exercise.gradeOn20(...)` avec `SubmissionWindow.daysLate`, donc
+−10 %/jour plafonné à −50 %. Le relevé ajoute `durationMinutes` et
+`timeUsedMinutes` (départ → soumission) ; le CSV laisse l'échéance vide et
+calcule « en retard » via la fenêtre.
+
+Décision : gardé.
+Pourquoi : C1 et C2 restent identiques pour les exercices existants ; seuls les
+exercices minutés gagnent le nouveau comportement.
+
+Vérification : `mvn test` → 7 tests verts (5 `SubmissionWindowTest`, 2
+`GradeNotificationsTest`).
+Scénarios réels : sans départ 422 ; départ puis soumission dans la minute 201 ;
+soumission 65 s après un exercice d'1 minute 422 ; exercice sans durée 201 sans
+départ ; exercice minuté avec échéance dépassée de 3 jours → note 16/20 devient
+11,2 (pénalité C1 conservée) ; relevé avec `durationMinutes` et
+`timeUsedMinutes` ; CSV avec échéance vide pour un exercice sans échéance.
+
 ## Bilan
 
 C1 — fichiers modifiés (4, aucun créé, aucune classe déplacée) :
@@ -132,8 +197,22 @@ C2 — fichiers modifiés (2) :
 C2 — test ajouté (1) :
 - `src/test/java/hei/school/application/GradeNotificationsTest.java` : panne SMS non bloquante, panne email propagée.
 
+C3 — fichiers créés (2) :
+- `src/main/java/hei/school/domain/SubmissionWindow.java` : fenêtre d'un exercice (échéance et/ou durée), règles de retard et de temps.
+- `src/test/java/hei/school/domain/SubmissionWindowTest.java` : 5 tests (sans échéance, durée dépassée, sans durée, pénalité C1, validation).
+
+C3 — fichiers modifiés (7) :
+- `src/main/java/hei/school/Exercise.java` : `durationMinutes`, `windowOf(row)`, `gradeOn20(..., SubmissionWindow, ...)`.
+- `src/main/java/hei/school/ExerciseController.java` : échéance nullable, création avec durée, `POST /exercises/{id}/start`.
+- `src/main/java/hei/school/SubmissionController.java` : contrôles 422 (départ manquant, durée dépassée).
+- `src/main/java/hei/school/GradeReport.java` : `durationMinutes`, `timeUsedMinutes`, échéance nullable.
+- `src/main/java/hei/school/CsvExport.java` : échéance nullable et « en retard » via la fenêtre.
+- `src/main/resources/schema.sql` : `deadline` nullable, `duration_minutes`, table `exercise_start`.
+- `README.md` : endpoint de départ et règles des exercices minutés.
+
 Résultat : une seule formule, un seul arrondi, valeurs identiques partout ; le SMS
 affiche la même note que l'email et le relevé ; une panne SMS ne remet pas en cause
-la publication de la note.
+la publication de la note. Les exercices minutés refusent une soumission hors durée
+sans rien enregistrer, et les exercices sans durée gardent le comportement C1.
 Limite assumée : l'email reste critique (comportement inchangé) ; le SMS est simulé
 dans les logs tant que le fournisseur n'est pas choisi.

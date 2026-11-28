@@ -2,7 +2,9 @@ package hei.school;
 
 import java.time.LocalDate;
 import java.time.LocalDateTime;
-import java.time.temporal.ChronoUnit;
+import java.util.Map;
+
+import hei.school.domain.SubmissionWindow;
 
 public class Exercise {
 
@@ -12,6 +14,7 @@ public class Exercise {
     private String description;
     private double maxPoints;
     private LocalDate deadline;
+    private Integer durationMinutes;
 
     public Long getId() {
         return id;
@@ -61,12 +64,26 @@ public class Exercise {
         this.deadline = deadline;
     }
 
-    public static double gradeOn20(double rawPoints, double maxPoints, LocalDate deadline, LocalDateTime submittedAt) {
+    public Integer getDurationMinutes() {
+        return durationMinutes;
+    }
+
+    public void setDurationMinutes(Integer durationMinutes) {
+        this.durationMinutes = durationMinutes;
+    }
+
+    public static SubmissionWindow windowOf(Map<String, Object> row) {
+        LocalDate deadline = row.get("deadline") == null ? null
+                : ((java.sql.Date) row.get("deadline")).toLocalDate();
+        Integer duration = row.get("duration_minutes") == null ? null
+                : ((Number) row.get("duration_minutes")).intValue();
+        return new SubmissionWindow(deadline, duration);
+    }
+
+    public static double gradeOn20(double rawPoints, double maxPoints, SubmissionWindow window,
+            LocalDateTime submittedAt) {
         double grade = rawPoints / maxPoints * 20;
-        long lateDays = 0;
-        if (deadline != null && submittedAt != null) {
-            lateDays = ChronoUnit.DAYS.between(deadline, submittedAt.toLocalDate());
-        }
+        long lateDays = window.daysLate(submittedAt);
         if (lateDays > 0) {
             double penalty = Math.min(lateDays * 0.10, 0.50);
             grade = grade * (1 - penalty);

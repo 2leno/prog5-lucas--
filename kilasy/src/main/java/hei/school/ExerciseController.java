@@ -1,6 +1,8 @@
 package hei.school;
 
+import java.sql.Timestamp;
 import java.time.LocalDate;
+import java.time.LocalDateTime;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -29,7 +31,10 @@ public class ExerciseController {
             e.setTitle(rs.getString("title"));
             e.setDescription(rs.getString("description"));
             e.setMaxPoints(rs.getDouble("max_points"));
-            e.setDeadline(rs.getDate("deadline").toLocalDate());
+            java.sql.Date deadline = rs.getDate("deadline");
+            e.setDeadline(deadline == null ? null : deadline.toLocalDate());
+            int duration = rs.getInt("duration_minutes");
+            e.setDurationMinutes(rs.wasNull() ? null : duration);
             return e;
         });
     }
@@ -43,7 +48,10 @@ public class ExerciseController {
             e.setTitle(rs.getString("title"));
             e.setDescription(rs.getString("description"));
             e.setMaxPoints(rs.getDouble("max_points"));
-            e.setDeadline(rs.getDate("deadline").toLocalDate());
+            java.sql.Date deadline = rs.getDate("deadline");
+            e.setDeadline(deadline == null ? null : deadline.toLocalDate());
+            int duration = rs.getInt("duration_minutes");
+            e.setDurationMinutes(rs.wasNull() ? null : duration);
             return e;
         }, id);
         if (found.isEmpty()) {
@@ -58,17 +66,27 @@ public class ExerciseController {
         if (title == null || title.trim().isEmpty()) {
             return ResponseEntity.badRequest().body(Map.of("error", "Le titre est obligatoire"));
         }
-        if (body.get("deadline") == null) {
-            return ResponseEntity.badRequest().body(Map.of("error", "L'échéance est obligatoire (format AAAA-MM-JJ)"));
+        if (body.get("deadline") == null && body.get("durationMinutes") == null) {
+            return ResponseEntity.badRequest().body(Map.of("error",
+                    "Il faut une échéance (format AAAA-MM-JJ), une durée en minutes, ou les deux"));
         }
-        LocalDate deadline;
-        try {
-            deadline = LocalDate.parse((String) body.get("deadline"));
-        } catch (Exception ex) {
-            return ResponseEntity.badRequest().body(Map.of("error", "L'échéance est obligatoire (format AAAA-MM-JJ)"));
+        LocalDate deadline = null;
+        if (body.get("deadline") != null) {
+            try {
+                deadline = LocalDate.parse((String) body.get("deadline"));
+            } catch (Exception ex) {
+                return ResponseEntity.badRequest().body(Map.of("error", "L'échéance doit être au format AAAA-MM-JJ"));
+            }
+            if (deadline.isBefore(LocalDate.now())) {
+                return ResponseEntity.badRequest().body(Map.of("error", "L'échéance doit être dans le futur"));
+            }
         }
-        if (deadline.isBefore(LocalDate.now())) {
-            return ResponseEntity.badRequest().body(Map.of("error", "L'échéance doit être dans le futur"));
+        Integer durationMinutes = null;
+        if (body.get("durationMinutes") != null) {
+            durationMinutes = ((Number) body.get("durationMinutes")).intValue();
+            if (durationMinutes <= 0) {
+                return ResponseEntity.badRequest().body(Map.of("error", "La durée doit être positive"));
+            }
         }
         double maxPoints = 20;
         if (body.get("maxPoints") != null) {
@@ -84,8 +102,9 @@ public class ExerciseController {
         }
 
         jdbcTemplate.update(
-                "INSERT INTO exercise (teacher_id, title, description, max_points, deadline) VALUES (?, ?, ?, ?, ?)",
-                teacherId, title, body.get("description"), maxPoints, java.sql.Date.valueOf(deadline));
+                "INSERT INTO exercise (teacher_id, title, description, max_points, deadline, duration_minutes) VALUES (?, ?, ?, ?, ?, ?)",
+                teacherId, title, body.get("description"), maxPoints,
+                deadline == null ? null : java.sql.Date.valueOf(deadline), durationMinutes);
         Long id = jdbcTemplate.queryForObject("SELECT max(id) FROM exercise", Long.class);
 
         Map<String, Object> result = new HashMap<>();
@@ -93,7 +112,47 @@ public class ExerciseController {
         result.put("title", title);
         result.put("maxPoints", maxPoints);
         result.put("deadline", deadline);
+        result.put("durationMinutes", durationMinutes);
         System.out.println("Nouvel exercice créé : " + title + " (id " + id + ")");
         return ResponseEntity.status(201).body(result);
+    }
+
+    @PostMapping("/exercises/{id}/start")
+    public ResponseEntity<?> start(@PathVariable long id, @RequestBody Map<String, Object> body) {
+        if (body.get("studentId") == null) {
+            return ResponseEntity.badRequest().body(Map.of("error", "studentId est obligatoire"));
+        }
+        long studentId = ((Number) body.get("studentId")).longValue();
+        List<Map<String, Object>> exercises = jdbcTemplate.queryForList("SELECT * FROM exercise WHERE id = ?", id);
+        if (exercises.isEmpty()) {
+            return ResponseEntity.status(404).body(Map.of("error", "Exercice introuvable"));
+        }
+        Map<String, Object> exercise = exercises.get(0);
+        Integer duration = exercise.get("duration_minutes") == null ? null
+                : ((Number) exercise.get("duration_minutes")).intValue();
+        if (duration == null) {
+            return ResponseEntity.badRequest().body(Map.of("error", "Cet exercice n'est pas minuté"));
+        }
+        if (jdbcTemplate.queryForList("SELECT * FROM student WHERE id = ?", studentId).isEmpty()) {
+            return ResponseEntity.status(404).body(Map.of("error", "Étudiant introuvable"));
+        }
+        List<Map<String, Object>> started = jdbcTemplate.queryForList(
+                "SELECT started_at FROM exercise_start WHERE exercise_id = ? AND student_id = ?", id, studentId);
+        LocalDateTime startedAt;
+        boolean firstStart = started.isEmpty();
+        if (firstStart) {
+            startedAt = LocalDateTime.now();
+            jdbcTemplate.update("INSERT INTO exercise_start (exercise_id, student_id, started_at) VALUES (?, ?, ?)",
+                    id, studentId, Timestamp.valueOf(startedAt));
+        } else {
+            startedAt = ((Timestamp) started.get(0).get("started_at")).toLocalDateTime();
+        }
+        Map<String, Object> result = new HashMap<>();
+        result.put("exerciseId", id);
+        result.put("studentId", studentId);
+        result.put("startedAt", startedAt);
+        result.put("durationMinutes", duration);
+        result.put("endsAt", startedAt.plusMinutes(duration));
+        return ResponseEntity.status(firstStart ? 201 : 200).body(result);
     }
 }
